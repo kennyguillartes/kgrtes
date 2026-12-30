@@ -1,0 +1,7 @@
+{
+  "name": "handoff-workflow",
+  "description": "Brainstorm (superpowers) grounded by lead-engineer recon; lead-engineer (your session's model, e.g. Fable or Opus) turns the approved design into verified Engineering Handoff Documents and task packets; builder (Sonnet) executes one packet at a time; the lead engineer reviews each one.",
+  "author": { "name": "Kenneth Guillartes" },
+  "license": "MIT",
+  "keywords": ["handoff", "planning", "code-review", "orchestration", "subagents"]
+}

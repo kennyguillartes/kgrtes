@@ -1,0 +1,19 @@
+{
+  "name": "kenny-plugins",
+  "owner": {
+    "name": "Kenneth Guillartes"
+  },
+  "description": "Kenny's Claude Code plugins.",
+  "plugins": [
+    {
+      "name": "kgrtes",
+      "source": "./plugins/kgrtes",
+      "description": "Multi-role sprint (Think → Plan → Build → Review → Test → Ship → Reflect): one background agent per step, a QA engineer that drives a guarded browser and writes Playwright regression tests, and a plugin-enforced safety guard."
+    },
+    {
+      "name": "handoff-workflow",
+      "source": "./plugins/handoff-workflow",
+      "description": "Lead-engineer → builder workflow: verified Engineering Handoff Documents, task packets for a Sonnet builder, and review loops."
+    }
+  ]
+}
