@@ -132,6 +132,8 @@ has reported: after a fix, QA must meet the new code.
   does; loopback only), then dispatch QA again.
 - `NEEDS SIGN-IN` → security stop: read and follow
   `<plugin root>/skills/qa/signin.md` with the owner, then dispatch QA again.
+- `BLOCKED` at a refused harmless command → not a stop: dispatch again (sprint SKILL.md,
+  "Dispatching a step agent").
 - `BLOCKED`, other reasons → a spec problem (no QA flows, no base URL, Playwright setup
   missing, …) goes to the lead engineer for a revision; anything else (host not allowed,
   outside identity provider, …) is an uncertainty stop.
@@ -185,7 +187,7 @@ owner (uncertainty: "QA's commit failed: <reason>"). If QA wrote no tests at all
 3. When this packet and every packet before it in dispatch order are approved, join them:
    `<copies> join T<a> T<b> …`, in dispatch order. It merges the reviewed commits and
    checks that every changed file is byte for byte the reviewed one. Never merge by hand.
-4. It refuses with `run refresh T<n> …` when two packets changed one file separately, or
+4. It refuses with `run refresh T<n> …` when two packets changed one file differently, or
    when a packet below this one got a later fix. Run that command, review the packet again
    (`Round: <r+1>`, not counted), rerun its specs yourself (check 4), then approve and join. When
    `refresh` reports a conflict, the builder resolves it in a fix round: `git merge --no-ff` of the

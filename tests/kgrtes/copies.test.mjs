@@ -134,6 +134,29 @@ test('a file the sprint branch changed since the copy began needs a refresh', ()
   assert.match(p.run('join', 'T2').err, /T2 and the sprint branch both changed it; run refresh T2/);
 });
 
+test('two packets that add the exact same file both join, together or one after the other', () => {
+  for (const together of [true, false]) {
+    const p = project();
+    p.must('add', 'T1');
+    p.must('add', 'T2');
+    for (const id of ['T1', 'T2']) {
+      p.commit(id, 'src/shared.txt', () => 'same\n', `feat: ${id} shared`);
+      p.git(join(p.root, '.claude/worktrees', `kgrtes-${id}`), 'tag', `shared-${id}`);
+    }
+    const s1 = p.commit('T1', 'src/a.txt', (t) => `${t}one\n`);
+    const s2 = p.commit('T2', 'src/b.txt', (t) => `${t}two\n`);
+    p.must('approve', 'T1', p.git(p.root, 'rev-parse', 'shared-T1'), s1);
+    p.must('approve', 'T2', p.git(p.root, 'rev-parse', 'shared-T2'), s2);
+    if (together) p.must('join', 'T1', 'T2');
+    else {
+      p.must('join', 'T1');
+      p.must('join', 'T2');
+    }
+    assert.equal(p.show('HEAD', 'src/shared.txt'), 'same');
+    assert.match(p.show('HEAD', 'src/b.txt'), /two$/);
+  }
+});
+
 test('approval is tied to the exact commit', () => {
   const p = project();
   p.must('add', 'T1');
@@ -218,6 +241,18 @@ test('several copies can be made at the same moment', async () => {
 });
 
 const SERVER = `node -e "require('http').createServer((q,s)=>s.end(process.cwd())).listen(process.env.PORT)"`;
+
+test('a port the project itself uses is never handed out', () => {
+  const p = project();
+  const first = p.must('add', 'T1').port;
+  p.must('remove', 'T1');
+  writeFileSync(join(p.root, 'playwright.config.ts'), `webServer: { url: 'http://localhost:${first}' }, api: ${first + 1}`);
+  mkdirSync(join(p.root, '.claude', 'engineering'), { recursive: true });
+  writeFileSync(join(p.root, '.claude', 'engineering', 'PROFILE.md'), `local: http://localhost:${first + 2}\n`);
+  p.git(p.root, 'add', 'playwright.config.ts');
+  p.git(p.root, 'commit', '-q', '-m', 'config');
+  assert.ok(p.must('add', 'T1').port > first + 2);
+});
 
 test('serve starts each copy on its own port, and stop ends it', async () => {
   const p = project();

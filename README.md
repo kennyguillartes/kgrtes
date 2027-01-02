@@ -7,6 +7,11 @@ Install Kgrtes from a terminal, then restart Claude Code
 claude plugin install kgrtes --marketplace kennyguillartes/kgrtes
 ```
 
+> [!WARNING]
+> **Install [Node.js 18 or newer](https://nodejs.org) first.** Kgrtes's safety check runs on it.
+> Without Node.js, Claude Code refuses every command and file edit, in all your projects, until you
+> install Node.js or turn Kgrtes off. To check, run `node --version`.
+
 Two Claude Code plugins live in this repo:
 
 | Plugin | Status | What it is |
@@ -49,7 +54,7 @@ Only you can start a sprint or `/qa`; Claude never starts them on its own.
 
 - **Node.js 18+ with `npx`**, **git**, and **Google Chrome**. (Publishing groups needs git 2.38+.) Kgrtes runs its own copy of the
   Playwright browser (`@playwright/mcp`, pinned to 0.0.84). The first run downloads it.
-- **GitHub CLI** (`gh`), signed in, for the Ship step.
+- **GitHub CLI** (`gh`), signed in, for the Ship step. (Cloud sessions have it set up.)
 - The **superpowers** plugin (`superpowers@claude-plugins-official`) is recommended for the
   Think step. Without it, Kgrtes uses a simpler built-in brainstorm.
 - The project under test needs `@playwright/test`. If it has none, the lead engineer adds a
@@ -58,8 +63,8 @@ Only you can start a sprint or `/qa`; Claude never starts them on its own.
 
 ## Install (once per machine)
 
-Install [Node.js 18+](https://nodejs.org), git and Google Chrome first. Then run this in a
-terminal:
+Install [Node.js 18+](https://nodejs.org), git and Google Chrome first (without Node.js, Claude
+Code can't run commands or edit files while Kgrtes is on). Then run this in a terminal:
 
 ```bash
 claude plugin install kgrtes --marketplace kennyguillartes/kgrtes
@@ -107,7 +112,8 @@ Kgrtes must bump it**. Then run `/plugin marketplace update kenny-plugins`.
    When it expires, the sprint stops and asks again. Sign-in through Google, Microsoft or
    another outside provider isn't supported.
 4. After that the sprint runs on its own, and you get one report at the end: every packet
-   with its review and QA result, the bugs QA found, the PR link, and anything still open.
+   with its review and QA result, the bugs QA found, the PR link, how long each step took, and
+   anything still open.
 
 **Side by side.** Each packet gets a git worktree in `.claude/worktrees/`. A packet that changes
 the same file as an earlier one starts when the earlier one has passed review, from a copy that
@@ -147,9 +153,10 @@ other plugins are untouched.
   local storage or request headers are refused, and so are the tools that run arbitrary
   script. Saved sign-ins can only be written to and restored from `~/.kgrtes/sessions/`.
 - **The QA agent is fenced.**
-  - Its shell runs only a short list of command forms: Playwright tests, npm scripts, and
-    a few git commands.
-  - Its file reads stay inside the project and its screenshots folder.
+  - Its shell runs only a short list of command forms: Playwright tests, npm scripts, a type
+    check, and a few git commands.
+  - Its file reads stay inside the project, its screenshots folder and the saved output of its own
+    commands.
   - Its file writes go only to the project's e2e test folder and `.claude/engineering/qa/`.
   - It can't install packages, and it can't edit its own allowed-hosts list.
 - **Pushing.** Only the release engineer may push, only as `git push -u origin <sprint
@@ -259,11 +266,12 @@ alongside it, and run `/qa Handoff: <path>. Packet: T<n>.`
 plugins/kgrtes/
   .claude-plugin/plugin.json        name, version
   .mcp.json                         the Kgrtes browser server
-  hooks/hooks.json                  runs the guard
+  hooks/hooks.json                  runs the guard and the timing
   scripts/browser-server.mjs        starts the pinned Playwright MCP
   scripts/guard.mjs, scripts/lib/   the guard and its rules
   scripts/copies.mjs                one copy per packet: make, run, approve, join
   scripts/publish.mjs               publish permits and the live check
+  scripts/timing.mjs                how long each step took, for the final report
   templates/playwright/             test setup the first sprint adds to a project
   agents/                           lead-engineer, builder, reviewer, qa-engineer,
                                     release-engineer, retro

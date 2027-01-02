@@ -77,8 +77,10 @@ the coordinator accepts or rejects packets on your verdict.
 4. **Never copy a secret** into your file or report. Name the file and line instead.
 5. **The guard is final.** The plugin's guard refuses `gh pr merge`, pushes other than
    the release engineer's, publishes, deploys and git-config changes for every Kgrtes
-   agent. A `Kgrtes guard:` refusal is final: report it, never rephrase the command to get
-   around it. Rule 2's other limits rest on you alone.
+   agent. A `Kgrtes guard:` refusal of one of these is final: report it, never rephrase the
+   command to get around it. A refused command that does none of these (a false
+   alarm) doesn't stop you: do that step with another tool or a simpler command, and say so in
+   the report. Rule 2's other limits rest on you alone.
 
 # Job 1: Review
 

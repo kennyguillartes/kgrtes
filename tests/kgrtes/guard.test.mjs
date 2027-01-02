@@ -269,7 +269,11 @@ test('hooks.json wires the guard with the exact matchers', () => {
   assert.deepEqual(h.PostToolUse[0].hooks, [
     { type: 'command', command: 'node "${CLAUDE_PLUGIN_ROOT}/scripts/guard.mjs" post', timeout: 10 },
   ]);
-  assert.deepEqual(Object.keys(h).sort(), ['PostToolUse', 'PreToolUse']);
+  // Only the timing of Kgrtes agents; it may never block anything.
+  assert.deepEqual(h.SubagentStop, [
+    { matcher: 'kgrtes:.*', hooks: [{ type: 'command', command: 'node "${CLAUDE_PLUGIN_ROOT}/scripts/timing.mjs" hook', timeout: 10 }] },
+  ]);
+  assert.deepEqual(Object.keys(h).sort(), ['PostToolUse', 'PreToolUse', 'SubagentStop']);
 });
 
 test('I5: a post-hook error on a Kgrtes browser tool fails closed', async () => {

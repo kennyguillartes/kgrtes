@@ -354,7 +354,8 @@ test('allow-list forms are exact', () => {
       'head',
       'git log | head -n 5 file',
       'git log | head -n x',
-      'git log | head -5',
+      'git log | head -5 file',
+      'git log | head -x',
       'git log | head -n 5 | cat',
       'git log | cat',
     ],
@@ -715,4 +716,102 @@ test('qa shell: work in a packet copy starts with cd', () => {
 test('qa shell: git format placeholders need no quotes; variables stay refused', () => {
   expectAll(makeCtx(), ['git show --name-only --format=%h HEAD', 'git log -1 --pretty=format:%h-%s'], true);
   expectAll(makeCtx(), ['git show --format=%PATH% HEAD', 'git show %h', 'git add %TEMP%', 'git show --format=%h$(id)'], false);
+});
+
+test('qa shell: harmless spellings a sprint was held up by are allowed', () => {
+  const ctx = makeCtx();
+  const p = ctx.projectDir.replace(/\\/g, '/');
+  expectAll(
+    ctx,
+    [
+      'git diff HEAD~1',
+      'git show HEAD^',
+      'git log --oneline HEAD~3..HEAD',
+      'git diff HEAD~1 -- tests/e2e/a.spec.ts',
+      'git show HEAD~2:src/a.ts',
+      'git log --author=a@b.example',
+      'git show HEAD:node_modules/@scope/x/package.json',
+      'npx playwright test tests/e2e/icon@2x.spec.ts',
+      'git log | head -5',
+      'npx playwright test 2>&1 | tail -40',
+      'npx playwright test 2>&1 | grep -E "passed|failed"',
+      'npx playwright test 2>&1 | grep -n -A 3 Error | tail -n 40',
+      'git diff --name-only | grep -v -e .md',
+      'npx tsc --noEmit',
+      'npx tsc --noEmit -p tests/tsconfig.json --pretty false 2>&1 | head -n 40',
+      `cd ${p} && git status`,
+      `cd ${p}/.claude/worktrees/kgrtes-T3 && npx playwright test`,
+    ],
+    true,
+  );
+});
+
+test('qa shell: the new spellings open nothing else', () => {
+  const ctx = makeCtx();
+  expectAll(
+    ctx,
+    [
+      'git diff ~/x',
+      'git diff ~',
+      'git log ^HEAD',
+      'git diff --output=~/x',
+      'git show HEAD:KGRTES~1/sessions/a.json',
+      'npx playwright test HEAD~1',
+      'npx playwright test a^b',
+      'npx playwright test @x',
+      'npx playwright test "x"@(a)',
+      'npx playwright test --base-url=http://localhost@evil.example/',
+      'grep x src/a.ts',
+      'git log | grep x src/a.ts',
+      'git log | grep -r x',
+      'git log | grep -rn x',
+      'git log | grep -f patterns.txt',
+      'git log | grep --include=*.ts x',
+      'git log | grep -e x src/a.ts',
+      'git log | grep',
+      'git log | grep x | cat',
+      'git log | grep .kgrtes/sessions',
+      'npx tsc --noEmit false',
+      'npx tsc --noEmit --outDir src',
+      'npx tsc --noEmit -p ../other',
+      'npx tsc --noEmit -p /etc',
+      'npx tsc --noEmit --generateTrace out',
+      'npx tsc --noEmit --build',
+      'npx tsc -p tests',
+      'npx -y tsc --noEmit',
+      'cd /etc && git status',
+      `cd ${ctx.homeDir.replace(/\\/g, '/')}`,
+      `cd ${ctx.projectDir.replace(/\\/g, '/')}/../..`,
+      `cd ${ctx.projectDir.replace(/\\/g, '/')}-other`,
+    ],
+    false,
+  );
+});
+
+test('qa read: its own long command output, and nobody else’s', () => {
+  const ctx = { ...makeCtx(), sessionId: 'b92fd0bb-3712-5e8c-af63-892acc182fd6' };
+  const other = '11111111-3712-5e8c-af63-892acc182fd6';
+  const saved = (session, name = 'abc.txt', dir = 'tool-results') => join(ctx.homeDir, '.claude', 'projects', '-proj', session, dir, name);
+  const task = (session, name = 'abc.output') => join(systemTmp(), 'claude-0', '-proj', session, 'tasks', name);
+  for (const f of [saved(ctx.sessionId), ...(process.platform === 'win32' ? [] : [task(ctx.sessionId)])]) {
+    assert.equal(tool('Read', { file_path: f }, ctx).allow, true, f);
+    assert.equal(tool('Grep', { path: f, pattern: 'failed' }, ctx).allow, true, f);
+  }
+  for (const f of [
+    saved(other),
+    task(other),
+    saved(ctx.sessionId, 'abc.jsonl'),
+    saved(ctx.sessionId, 'abc.txt', 'subagents'),
+    join(saved(ctx.sessionId), '..'),
+    join(ctx.homeDir, '.claude', 'projects', '-proj', `${ctx.sessionId}.jsonl`),
+    join(ctx.homeDir, 'x', ctx.sessionId, 'tool-results', 'abc.txt'),
+  ]) assert.equal(tool('Read', { file_path: f }, ctx).allow, false, f);
+  assert.equal(tool('Read', { file_path: saved('') }, { ...ctx, sessionId: '' }).allow, false);
+  assert.equal(tool('Write', { file_path: saved(ctx.sessionId), content: 'x' }, ctx).allow, false);
+});
+
+test('a refused QA command says the run goes on', () => {
+  const ctx = makeCtx();
+  assert.match(bash('ls', ctx).reason, /does not end your run/);
+  assert.doesNotMatch(bash('git push origin main', ctx).reason, /does not end your run/);
 });

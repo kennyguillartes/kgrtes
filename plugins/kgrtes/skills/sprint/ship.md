@@ -31,7 +31,8 @@ Two additions are allowed, and only as below: `Pushed: yes.` and
 |---|---|
 | `possible secret` | Security stop. Show the owner each `SECURITY:` line (file:line and rule, never the matched text). Per hit the owner says "cleared" or not. All cleared → record them in the Stops table and dispatch again with `Cleared: <file:line>, ….` Any not cleared → it must be removed by a fix packet (lead engineer revision) or the owner stops the sprint. Hits of `[kgrtes folder]` or `[storage state]` can't be cleared: fix packet. |
 | `push needs the owner` | Security stop. Show the owner the guard's reason and the exact command `git push -u origin <sprint branch>`; the owner runs it themselves and says "done". Check `git ls-remote origin refs/heads/<branch>` equals `git rev-parse HEAD` (else ask again), then dispatch again with `Pushed: yes.` |
-| `no remote or gh`, `push failed`, `pr failed` | Uncertainty stop ("Ship can't push or open a PR"), with the output quoted. |
+| `no remote or gh`, `push failed` | Uncertainty stop ("Ship can't push or open a PR"), with the output quoted. |
+| `pr failed` | The branch is pushed; only the pull request is missing. Uncertainty stop: give the owner the link `https://github.com/<owner>/<repo>/compare/<base>...<branch>?expand=1` and the `.pr-body.md` file for its text. When they say "done", dispatch again with `Pushed: yes.`: it finds the open PR and finishes. |
 | `packets not done` | Go back to `build-review-test.md` for the packets named. |
 | `dirty tree` | Uncertainty stop with the files listed. |
 | `wrong branch` | If the tree is clean, `git switch <branch>` and dispatch again; otherwise uncertainty stop. |
@@ -42,7 +43,8 @@ Two additions are allowed, and only as below: `Pushed: yes.` and
 
 - `git ls-remote origin refs/heads/<branch>` equals `git rev-parse HEAD`.
 - `gh pr view <PR url> --json state,isDraft,baseRefName` shows `OPEN`, not a draft, base
-  = the handoff's base branch.
+  = the handoff's base branch. Where `gh pr` doesn't work (cloud sessions):
+  `gh api repos/{owner}/{repo}/pulls/<number> --jq '[.state, .draft, .base.ref]'`.
 - The ship record (`<sprint path without .md>.ship.md`) exists.
 
 Write the PR URL into the sprint header, set Ship to `DONE` with the ship record as

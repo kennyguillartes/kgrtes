@@ -34,3 +34,5 @@ One message, plain words, the important thing first:
 6. **Still open:** requests marked `later`, NON-BLOCKING questions deferred during Plan, follow-ups from reviews,
    anything else unresolved.
 7. **Lessons** added to PROFILE section 9, and the retro's LOG.md entry.
+8. **Time:** the output of `node "<plugin root>/scripts/timing.mjs" report <sprint path>`, as it is,
+   and one sentence on what took longest. The plugin measures it; never estimate times yourself.

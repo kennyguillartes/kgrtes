@@ -3,8 +3,8 @@
 // Two kinds of rule, with different strength:
 //
 //  * QA engineer: ALLOW-LISTS. Its shell may only run a short list of exact
-//    command forms, its Read/Grep/Glob may only touch the project and
-//    ~/.kgrtes/browser-output, and its Write/Edit may only touch the e2e folder
+//    command forms, its Read/Grep/Glob may only touch the project,
+//    ~/.kgrtes/browser-output and its own saved command output, and its Write/Edit may only touch the e2e folder
 //    and .claude/engineering/qa/. Anything else is refused. This is the part
 //    that can be relied on, because it enumerates what is permitted instead of
 //    guessing at what is dangerous.
@@ -25,6 +25,7 @@
 //  * `npm run <script>` runs whatever the script says; `npm run deploy` is out
 //    of reach of a lexical guard.
 //  * The other roles' Bash is unrestricted apart from the deny-list above.
+import { tmpdir } from 'node:os';
 import { win32, posix } from 'node:path';
 import { kgrtesHome, sessionsDir, browserOutputDir, isInside } from './paths.mjs';
 import { loadAllowedHosts, isUrlAllowed } from './hosts.mjs';
@@ -63,7 +64,10 @@ function variants(command) {
   const base = joined.replace(/['"`^]/g, '').replace(/(?<!\d)\d*>&\d+/g, ' ');
   // A backtick is an escape in PowerShell, but in sh what it wraps is a command.
   const substituted = blankLiterals(joined).replace(/`/g, '\n').replace(/['"^]/g, '');
-  return [...new Set([base.replace(/\\/g, '/'), base.replace(/\\/g, ''), substituted])];
+  const all = [base.replace(/\\/g, '/'), base.replace(/\\/g, ''), substituted];
+  // `repos/{owner}/{repo}/…` and `git {push,x}`: braces that don't end a command.
+  if (/\{[^\s{}]*\}/.test(base)) all.push(base.replace(/[{}]/g, ' '));
+  return [...new Set(all)];
 }
 
 // Text the shell itself never runs: single-quoted strings and the bodies of here-documents
@@ -279,6 +283,10 @@ const GH_WORKFLOW_RE = rx(GH + String.raw`\s+(?:workflow\s+run|run\s+rerun|repo\
 const GH_ALIAS_RE = rx(GH + String.raw`\s+alias\b`);
 const GH_API_RE = rx(GH + String.raw`\s+api\b`);
 const GH_API_MUTATION_RE = /(?:^|\s)(?:-X|--method|-f|-F|--field|--raw-field|--input)(?=[\s=A-Za-z]|$)/;
+// The one write through gh api: open a pull request on this project, its text from the ship file.
+// (Cloud sessions refuse what `gh pr create` needs.)
+const GH_API_PR_RE =
+  /^gh api repos\/\{owner\}\/\{repo\}\/pulls -f title="[^"$`\\\r\n]{1,200}" -f head=[A-Za-z0-9][\w./-]* -f base=[A-Za-z0-9][\w./-]* -F body=@((?:[\w-][\w.-]*|\.claude)(?:\/[\w-][\w.-]*)*\.pr-body\.md)(?: --jq \.html_url)?$/;
 const GH_PR_CREATE_RE = rx(GH + String.raw`\s+pr\s+create\b`);
 const PUBLISH_RE = rx(
   String.raw`\b(?:npm|pnpm|yarn|bun|lerna|cargo|changesets?)(?:\.cmd)?\b(?:\s+\S+){0,3}?\s+publish\b`,
@@ -298,8 +306,18 @@ function prismaDeploy(seg) {
 // A deploy tool as the command word: at the start of a segment, or after anything that
 // runs another command (env assignments, npx, sudo, timeout, `bash -c`, eval, `then`…).
 const DEPLOY_WORDS = new Set(
-  ('vercel vc netlify netlify-cli firebase firebase-tools wrangler flyctl fly heroku railway render surge gcloud aws az ' +
-    'kubectl helm terraform tofu pulumi serverless sls twine semantic-release release-it np supabase eas eas-cli').split(' '),
+  ('vercel vc netlify netlify-cli firebase firebase-tools wrangler flyctl heroku railway gcloud aws ' +
+    'kubectl terraform pulumi serverless sls twine semantic-release release-it supabase eas-cli').split(' '),
+);
+// Deploy tools whose names are also everyday words in source code. They count only where the
+// shell would run them: not in the code given to `node -e` or `python3 - <<EOF` (dropSource),
+// and not as a variable (`az = 3`).
+const COMMON_DEPLOY_WORDS = new Set('fly render surge az helm tofu np eas'.split(' '));
+const ASSIGNS_RE = /^(?:[-+*/%|&]?=|===?|!==?|\+)$/;
+// Many projects have a `render` of their own; Render's tool always gets one of these.
+const RENDER_VERBS = new Set(
+  ('blueprint blueprints build builds deploy deploys environment environments instances jobs keyvalue kv kv-cli login logout logs ' +
+    'pgcli postgres projects psql restart service services ssh workflow workflows workspace workspaces').split(' '),
 );
 const RUNNERS = new Set(
   ('npx pnpx bunx exec command builtin sudo doas env time call start nohup setsid stdbuf nice ionice timeout gtimeout watch ' +
@@ -307,14 +325,24 @@ const RUNNERS = new Set(
     'if then elif else while until do !').split(' '),
 );
 // `pnpm dlx x`, `yarn exec x`, `bun x x`: these run a command only with that subcommand.
-const PACKAGE_RUNNERS = { pnpm: ['dlx', 'exec'], yarn: ['dlx', 'exec'], npm: ['exec', 'x'], bun: ['x'] };
+// (A Map: in a plain object, a program called `constructor` would find the built-in one.)
+const PACKAGE_RUNNERS = new Map([['pnpm', ['dlx', 'exec']], ['yarn', ['dlx', 'exec']], ['npm', ['exec', 'x']], ['bun', ['x']]]);
 const programOf = (token) =>
   token.replace(/^.*\//, '').replace(/(?!^)@.*$/, '').replace(/\.(?:cmd|exe)$/i, '').toLowerCase();
 
+const FETCHES_RE = /^(?:npx|pnpx|bunx|dlx|exec|x)$/; // what runs a package by its name
+
 // Walks from the start of the segment to every word that could be the command. An option
 // may or may not take a value, so both readings are followed; `seen` keeps it linear.
-function runsDeployTool(seg) {
+// `common`: look for the everyday words instead. `dynamic`: words may appear at run time.
+function runsDeployTool(seg, common = false, dynamic = false) {
   const toks = tokensOf(seg);
+  const isTool = (program, i) => {
+    if (!common) return DEPLOY_WORDS.has(program);
+    if (!COMMON_DEPLOY_WORDS.has(program) || ASSIGNS_RE.test(toks[i + 1] ?? '')) return false;
+    if (program !== 'render' || dynamic || toks.slice(0, i).some((t) => FETCHES_RE.test(programOf(t)))) return true;
+    return toks.slice(i + 1).some((t) => RENDER_VERBS.has(t.toLowerCase()));
+  };
   const seen = new Set();
   const todo = [[0, 0]]; // [word index, 0 = start | 1 = after a runner | 2 = after ssh, before its host]
   const next = (i, ...states) => states.forEach((st) => todo.push([i, st]));
@@ -332,14 +360,78 @@ function runsDeployTool(seg) {
       next(i + 1, 1);
     } else {
       const program = programOf(t);
-      if (DEPLOY_WORDS.has(program)) return true;
+      if (isTool(program, i)) return true;
       if (state === 1 && /^\d+(?:\.\d+)?[smhd]?$/.test(t)) next(i + 1, 1); // timeout 5 …
       if (program === 'ssh') next(i + 1, 2);
       else if (RUNNERS.has(program)) next(i + 1, 1);
-      if (PACKAGE_RUNNERS[program]?.includes(toks[i + 1]?.toLowerCase())) next(i + 2, 1);
+      if (PACKAGE_RUNNERS.get(program)?.includes(toks[i + 1]?.toLowerCase())) next(i + 2, 1);
     }
   }
   return false;
+}
+
+// The command without source code that a language other than the shell reads: the text after
+// `node -e` or `python3 -c`, and here-documents fed to such a program or written to a file.
+// Used only to look for COMMON_DEPLOY_WORDS. Whatever this small reader isn't sure of, code
+// that starts other programs itself, and a command that also hands text to a shell, all
+// leave the command as it is.
+const LANGUAGES = /^(?:node|nodejs|deno|bun|tsx|python[\d.]*)$/; // not ruby or perl: there a backtick runs a program
+const CODE_FLAG_RE = /^(?:-[a-z]{0,3}[ecpr]|--eval|--print)$/;
+const STARTS_PROGRAMS_RE = /child_process|\bexeca|\bspawn|\bsubprocess\b.*shell|\bos\.(?:system|popen|exec|spawn|posix_spawn)|\bpopen|\bsystem\b|(?<!\.)\bexec\b|\bpty\b|Deno\.(?:run|Command)|Bun\.|\bzx\b|\bsh\b|\$`|%x|\bshell/i;
+// `subprocess.run(['ffmpeg', …])` is fine as long as no list or text starts with a deploy word.
+const COMMON_IN_TEXT_RE = new RegExp(String.raw`["'\[(\s/](?:${[...COMMON_DEPLOY_WORDS].join('|')})(?:["']\s*,|\s+[a-z./-])`, 'i');
+function dropSource(text) {
+  if (/[“”„‟‘’‚‛]|\$'/.test(text)) return text;
+  const cuts = [];
+  let words = [''];
+  let heredoc = null;
+  const reads = () => LANGUAGES.test(programOf(words.find((w) => !/^(?:[A-Za-z_]\w*=.*|)$/.test(w)) ?? ''));
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (c === '"' || c === "'") {
+      let end = i + 1;
+      while (end < text.length && text[end] !== c) end += c === '"' && text[end] === '\\' ? 2 : 1;
+      if (end >= text.length) return text;
+      const body = text.slice(i + 1, end);
+      const isCode = words.at(-1) === '' && CODE_FLAG_RE.test(words.at(-2) ?? '') && reads();
+      if (isCode && (c === "'" || !/\$|`/.test(body))) cuts.push([i + 1, end]);
+      words[words.length - 1] += body || '_';
+      i = end;
+    } else if (c === '#' || c === '`' || (c === '\\' && /["'\\]/.test(text[i + 1] ?? ''))) {
+      return text;
+    } else if (c === '<' && text[i + 1] === '<') {
+      const m = /^<<-?[ \t]*(['"]?)([A-Za-z_]\w{0,60})\1(?=[\s>])/.exec(text.slice(i, i + 80));
+      if (!m || heredoc) return text;
+      const line = text.slice(i).split('\n', 1)[0];
+      const toFile = /^(?:cat|tee)$/.test(words.find((w) => w !== '') ?? '') && !line.includes('|');
+      heredoc = { tag: m[2], quoted: m[1] !== '', data: toFile || reads() };
+      i += m[0].length - 1;
+    } else if (c === '\n' && heredoc) {
+      const end = new RegExp(`^[ \\t]*${heredoc.tag}[ \\t]*\\r?$`, 'm').exec(text.slice(i + 1));
+      if (!end) return text;
+      const stop = i + 1 + end.index;
+      if (heredoc.data && (heredoc.quoted || !/\$|`/.test(text.slice(i, stop)))) cuts.push([i + 1, stop]);
+      i = stop + end[0].length - 1;
+      heredoc = null;
+      words = [''];
+    } else if (/[;|&\n\r(){}]/.test(c)) {
+      words = [''];
+    } else if (/\s/.test(c)) {
+      if (words.at(-1) !== '') words.push('');
+    } else {
+      words[words.length - 1] += c;
+    }
+  }
+  let rest = '';
+  let from = 0;
+  for (const [start, end] of cuts) {
+    const code = text.slice(start, end);
+    if (STARTS_PROGRAMS_RE.test(code) || (/\bsubprocess\b/.test(code) && COMMON_IN_TEXT_RE.test(code))) return text;
+    rest += `${text.slice(from, start)}_`;
+    from = end;
+  }
+  rest += text.slice(from);
+  return RUNS_TEXT_RE.test(rest) ? text : rest;
 }
 
 // The coordinator's publish permits, packet approvals and the saved sign-ins, for every role.
@@ -362,6 +454,7 @@ function runsCoordinatorScript(seg) {
   });
 }
 
+const DEPLOY_MSG = 'Deploy and cloud tools are refused for every Kgrtes agent.';
 function segmentProblem(role, seg) {
   if (runsCoordinatorScript(seg)) return 'copies.mjs and publish.mjs are refused for every Kgrtes agent. Only the coordinator manages copies and permits.';
   if (GH_MERGE_RE.test(seg)) return 'gh pr merge is refused for every Kgrtes agent. The owner merges.';
@@ -377,7 +470,7 @@ function segmentProblem(role, seg) {
   if (PUBLISH_RE.test(seg) || OTHER_PUBLISH_RES.some((re) => re.test(seg)) || prismaDeploy(seg)) {
     return 'Publishing a package or image is refused for every Kgrtes agent.';
   }
-  if (runsDeployTool(seg)) return 'Deploy and cloud tools are refused for every Kgrtes agent.';
+  if (runsDeployTool(seg)) return DEPLOY_MSG;
   return null;
 }
 
@@ -443,8 +536,9 @@ const PLAIN_FILTERS = new Set([...SEARCH_TOOLS, 'head', 'tail', 'wc', 'sort', 'u
 const RUNS_A_PROGRAM_RE = /^(?:--pre|--hostname-bin|--open-files-in-pager|-O|--compress-program)/;
 const GIT_GREP_RUNS_RE = /^-[A-Za-z]*O|^--op/; // grouped (`-nO…`) and shortened (`--open…`) too
 
-function stripSearchText(command) {
-  if (!/\b(?:grep|egrep|fgrep|rg)\b/.test(command) || /[“”„‟‘’‚‛]/.test(command)) return command;
+function stripSearchText(original) {
+  if (!/\b(?:grep|egrep|fgrep|rg)\b/.test(original) || /[“”„‟‘’‚‛]/.test(original)) return original;
+  const command = original.replace(/(?<![$\\])\$\?/g, '00'); // an exit code: only digits
   // Split into pipelines of commands of words; each word keeps its quoted ranges.
   const pipelines = [[{ words: [] }]];
   let word = null;
@@ -457,16 +551,16 @@ function stripSearchText(command) {
     const c = command[i];
     if (c === '"' || c === "'") {
       const end = command.indexOf(c, i + 1);
-      if (end < 0) return command;
+      if (end < 0) return original;
       const text = command.slice(i + 1, end);
-      if (/[\r\n]/.test(text)) return command;
-      if (c === '"' && (/`|\$[\w({*@#?!$-]/.test(text) || text.endsWith('\\'))) return command;
+      if (/[\r\n]/.test(text)) return original;
+      if (c === '"' && (/`|\$[\w({*@#?!$-]/.test(text) || text.endsWith('\\'))) return original;
       word ??= { text: '', quoted: [] };
       word.text += text;
       word.quoted.push([i + 1, end]);
       i = end;
     } else if ('#$`(){}'.includes(c) || (c === '\\' && /["'\r\n;|&]/.test(command[i + 1] ?? '')) || /^(?:<<|[<>]\()/.test(command.slice(i, i + 2))) {
-      return command;
+      return original;
     } else if (/\s/.test(c)) {
       endWord();
       if (c === '\n' || c === '\r') pipelines.push([{ words: [] }]);
@@ -511,6 +605,7 @@ function commonShellProblem(role, command, ctx, deps) {
   const vs = variants(stripped);
   const dynamic = DYNAMIC_RE.test(stripped);
   if (vs.some(namesPrivate)) return PRIVATE_MSG;
+  if (role === 'release-engineer' && GH_API_PR_RE.test(command.trim())) return null;
   if (GIT_LIBRARY_RE.test(stripped) && /\bpush\b/.test(command)) return 'Pushing through a git library is refused for every Kgrtes agent.';
   const push = pushProblem(role, command, ctx, deps, vs, dynamic);
   if (push) return push;
@@ -524,13 +619,16 @@ function commonShellProblem(role, command, ctx, deps) {
       if (p) return p;
     }
   }
+  const shell = dropSource(stripped);
+  const mayBuildWords = DYNAMIC_RE.test(shell);
+  if (variants(shell).some((v) => splitSegments(v).some((seg) => runsDeployTool(seg, true, mayBuildWords)))) return DEPLOY_MSG;
   return null;
 }
 
 // ------------------------------------------------------ QA shell: the allow-list
 
 const FORM_MSG =
-  'QA may only run: npx playwright test [args] | npx playwright --version | npm test [args] | npm run <script> [-- args] | git status|diff|log|show|rev-parse|ls-files|branch --show-current | git add <paths> | git commit -m <message> | cd <relative path> | node --version | npm --version | head/tail [-n N] at the end of a pipe. Use the Read, Grep, Glob, Write and Edit tools for everything else.';
+  'QA may only run: npx playwright test [args] | npx playwright --version | npm test [args] | npm run <script> [-- args] | git status|diff|log|show|rev-parse|ls-files|branch --show-current | git add <paths> | git commit -m <message> | cd <path inside the project> | npx tsc --noEmit [-p <tsconfig>] | node --version | npm --version | … | grep [flags] <pattern> | head/tail [-n N] at the end of a pipe. Use the Read, Grep, Glob, Write and Edit tools for everything else.';
 
 // Names that mean the guard's own host list.
 // (The file name itself, not a spec called `...-allowed-hosts-page-F1.spec.ts`.)
@@ -539,7 +637,14 @@ const ALLOWED_HOSTS_RE = /allowed[-_]hosts\.txt|allowe~\d/i;
 // Characters QA's shell commands may not contain outside quotes. `$`, backtick,
 // backslash and `&` (alone) are shell syntax; `~` and `%` are home and
 // variable expansions; `<` `>` redirect; `( ) { } @` group, expand or splat.
+// (`@`, `~` and `^` inside a word are text: see midWord.)
 const UNQUOTED_FORBIDDEN = new Set(['$', '`', '~', '<', '>', '(', ')', '{', '}', '@', '%', '^', '&', '\\']);
+
+// Where `~` and `^` are git's own (`HEAD~1`, `abc123^`): inside a word of a git command that is
+// so far a plain name. The shell leaves them alone there.
+const REVISION_WORD_RE = /^[\w./-]*[\w^~]$/;
+const midWord = (c, word, words) =>
+  c === '@' ? word !== null && word.value !== '' : (c === '~' || c === '^') && words[0]?.value === 'git' && REVISION_WORD_RE.test(word?.value ?? '');
 
 const FORMAT_WORD_RE = /^--(?:format|pretty)=[\w:%-]*$/;
 
@@ -608,6 +713,8 @@ function lexQa(command) {
       quote = c;
     } else if (c === '%' && !word?.quoted && FORMAT_WORD_RE.test(word?.value ?? '') && /^%[A-Za-z](?![A-Za-z])/.test(text.slice(i, i + 3))) {
       word.value += c; // `git show --format=%h`: a placeholder, not a variable
+    } else if (midWord(c, word, cur.words)) {
+      word.value += c;
     } else if (UNQUOTED_FORBIDDEN.has(c)) {
       return { error: `QA commands may not contain ${c === '`' ? 'a backtick' : c} outside quotes. Quote literal text and use forward slashes in paths.` };
     } else {
@@ -668,6 +775,7 @@ function qaSegmentProblem(seg, ctx, entries) {
   const w = seg.words.map((x) => x.value);
   switch (w[0]) {
     case 'npx': {
+      if (w[1] === 'tsc') return typeCheckProblem(w.slice(2), ctx, entries);
       if (w[1] !== 'playwright') return FORM_MSG;
       if (w[2] === 'test') return firstProblem(w.slice(3), ctx, entries);
       if (w.length === 3 && w[2] === '--version') return null;
@@ -714,20 +822,53 @@ function qaSegmentProblem(seg, ctx, entries) {
     }
     case 'cd': {
       const target = w[1];
-      if (w.length !== 2 || target === '' || target.startsWith('-') || target.includes('~') || ABS_RE.test(target) || /^[A-Za-z]:/.test(target)) {
-        return 'QA may only cd to a relative path inside the project (no .., no ~, no absolute path).';
+      if (w.length !== 2 || target === '' || target.startsWith('-') || target.includes('~') || /^[\\/]{2}/.test(target)) {
+        return 'QA may only cd to a folder inside the project (no .., no ~).';
       }
       return qaArgProblem(target, ctx, entries);
     }
     case 'head':
     case 'tail': {
       if (!seg.pipedIn || seg.pipesOut) return `${w[0]} is only allowed as the last stage of a pipe.`;
-      const ok = w.length === 1 || (w.length === 3 && w[1] === '-n' && /^\d+$/.test(w[2]));
+      const ok = w.length === 1 || (w.length === 2 && /^-\d+$/.test(w[1])) || (w.length === 3 && w[1] === '-n' && /^\d+$/.test(w[2]));
       return ok ? null : `${w[0]} may only be used as: ${w[0]} [-n N].`;
     }
+    case 'grep':
+      return seg.pipedIn && readsOnlyThePipe(w.slice(1)) ? null : 'grep is only allowed after a pipe, with plain flags and one pattern. To search files, use the Grep tool.';
     default:
       return FORM_MSG;
   }
+}
+
+// A grep that names no file and no option that reads or walks files (-r, -f, --include).
+function readsOnlyThePipe(args) {
+  let patterns = 0;
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    if (/^-[EFGPivncowxhs]*[ABCm]$/.test(a)) {
+      if (!/^\d+$/.test(args[++i] ?? '')) return false;
+    } else if (/^-[EFGPivncowxhs]*e$/.test(a)) {
+      if (args[++i] === undefined) return false;
+      patterns++;
+    } else if (a.startsWith('-')) {
+      if (!/^-(?:[EFGPivncowxhs]+|[ABCm]\d+)$/.test(a)) return false;
+    } else patterns++;
+  }
+  return patterns === 1;
+}
+
+// `npx tsc` that can only check: --noEmit, and nothing that could turn it off or write a file.
+function typeCheckProblem(args, ctx, entries) {
+  let checksOnly = false;
+  for (let i = 0; i < args.length; i++) {
+    if (args[i] === '--noEmit') checksOnly = true;
+    else if (args[i] === '-p' || args[i] === '--project') {
+      const p = args[++i] === undefined || args[i].startsWith('-') ? FORM_MSG : qaArgProblem(args[i], ctx, entries);
+      if (p) return p;
+    } else if (args[i] === '--pretty' && /^(?:true|false)$/.test(args[i + 1] ?? '')) i++;
+    else return FORM_MSG;
+  }
+  return checksOnly ? null : FORM_MSG;
 }
 
 function qaShellProblem(command, ctx) {
@@ -754,7 +895,19 @@ function* stringLeaves(v, depth = 0) {
   }
 }
 
-// QA may read the project and ~/.kgrtes/browser-output, nothing else.
+// Long output of this session's own commands: Claude Code keeps it in a file and tells the agent
+// to read it there. Only those files, and only of this session.
+function isOwnOutput(resolved, ctx) {
+  const api = pathApi(ctx);
+  if (!/^[\w-]{8,}$/.test(ctx.sessionId ?? '')) return false;
+  const [session, folder, file] = resolved.split(/[\\/]/).slice(-3);
+  if (session !== ctx.sessionId) return false;
+  if (folder === 'tool-results') return /^[\w.-]+\.txt$/.test(file) && isInside(resolved, api.join(ctx.homeDir, '.claude', 'projects'), ctx.platform);
+  if (folder !== 'tasks' || !/^[\w.-]+\.output$/.test(file)) return false;
+  return [tmpdir(), '/tmp', '/private/tmp'].some((dir) => isInside(resolved, dir, ctx.platform) && /^claude(?:-\d+)?$/.test(api.relative(dir, resolved).split(/[\\/]/)[0]));
+}
+
+// QA may read the project, ~/.kgrtes/browser-output and its own command output, nothing else.
 function checkQaRead(toolName, toolInput, ctx) {
   const reason = 'QA may only read inside the project and ~/.kgrtes/browser-output.';
   // Each string on its own, not JSON.stringify: stringifying doubles every
@@ -781,6 +934,7 @@ function checkQaRead(toolName, toolInput, ctx) {
       return deny(`${reason} Path segments ending in a dot or space are not accepted.`);
     }
     const resolved = api.resolve(ctx.projectDir, raw);
+    if (toolName !== 'Glob' && isOwnOutput(resolved, ctx)) continue;
     if (!isInside(resolved, ctx.projectDir, ctx.platform) && !isInside(resolved, out, ctx.platform)) return deny(reason);
     if (holdsSessions(resolved)) return deny(reason);
   }
@@ -909,7 +1063,7 @@ export function decideAgentPre(role, toolName, toolInput, ctx, deps = { defaultB
     if (common) return deny(common);
     if (qa) {
       const p = qaShellProblem(command, ctx);
-      if (p) return deny(`QA shell refused. ${p}`);
+      if (p) return deny(`QA shell refused. ${p} This does not end your run: use an allowed form or another tool, and go on.`);
     }
     return ALLOW;
   }

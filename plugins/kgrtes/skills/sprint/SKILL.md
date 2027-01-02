@@ -109,6 +109,11 @@ known bugs. The sprint ships only when no request is `open` or `in T<n>`.
   - an owner request, verbatim (above);
   - `Previous attempt failed the coordinator's check: <exact mismatch>.` (below).
   Never paste earlier reports, summaries or your own advice.
+- **A `BLOCKED` only because the guard refused a harmless command** (a search, a status, a local
+  script) is a false alarm, not a stop: dispatch the same agent again with the same brief plus
+  `Previous attempt failed the coordinator's check: it stopped at a refused command (<command>);
+  do that step another way and finish.` Twice for the same command → uncertainty stop. A refused
+  push, deploy, publish, sign-in file or host is never a false alarm.
 - QA briefs always end with `Home: <home>. Date: <today>.`
 
 ## Stop table (spec §4, verbatim)
@@ -162,7 +167,7 @@ progress row's Notes (sprint-level steps: in the sprint file's Stops table).
 | Build | In the packet's copy: `git log -1` matches the packet's commit message. `git show --name-only` lists only the packet's Files. |
 | Review | A `VERDICT:` line is present. Every Verify-with command of the packet appears with its actual output. |
 | Test | The QA report file exists. QA's commit touches only the e2e folder, and its specs import the guard fixture. The coordinator re-runs the new specs once itself. Tests reported as passing pass. Tests reproducing a bug this packet caused fail. `KNOWN BUG` tests show as expected failures. |
-| Ship | The remote branch's commit equals local `HEAD` (`git ls-remote`). `gh pr view` shows the PR open against the handoff's base. |
+| Ship | The remote branch's commit equals local `HEAD` (`git ls-remote`). `gh pr view` (or `gh api`, `ship.md`) shows the PR open against the handoff's base. |
 | Reflect | `LOG.md` has a new entry dated today. Lessons added to PROFILE §9 carry `[LESSON <date>]`. |
 
 **Test, added check (security).** Read QA's committed spec diff,

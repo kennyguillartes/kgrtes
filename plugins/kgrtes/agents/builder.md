@@ -46,8 +46,10 @@ the path or the packet ID is missing, report `BLOCKED`.
    passes because the product code is right.
 9. **The guard is final.** The plugin's guard refuses `gh pr merge`, pushes other than
    the release engineer's, publishes, deploys and git-config changes for every Kgrtes
-   agent. A `Kgrtes guard:` refusal is final: report it, never rephrase the command to get
-   around it. Everything else in these rules (no rebase, reset, checkout, local merge) rests
+   agent. A `Kgrtes guard:` refusal of one of these is final: report it, never rephrase the
+   command to get around it. A refused command that does none of these (a false
+   alarm) doesn't stop you: do that step with another tool or a simpler command, and say so in
+   the report. Everything else in these rules (no rebase, reset, checkout, local merge) rests
    on you alone.
 10. **Owner steps.** A step marked `REQUIRES OWNER CONFIRMATION` is done before you start,
    by the owner or by the coordinator with the owner's yes. The brief lists such steps as

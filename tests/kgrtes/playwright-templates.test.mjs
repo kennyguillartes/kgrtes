@@ -22,11 +22,15 @@ const runsTs = major > 22 || (major === 22 && minor >= 18);
 // Starts one queued "test run" that holds its place for `hold` ms.
 function queued(temp, hold, env = {}) {
   const code = `
+    const { appendFileSync } = await import('node:fs');
+    const note = (what) => process.env.KG_LOG && appendFileSync(process.env.KG_LOG, what + '\\n');
     const { default: setup } = await import(${JSON.stringify(new URL('../../plugins/kgrtes/templates/playwright/kgrtes-queue.ts', import.meta.url).href)});
     const leave = await setup();
+    note('start');
     const from = Date.now();
     await new Promise((r) => setTimeout(r, ${hold}));
     const to = Date.now(); // before leaving: the next run may start at once
+    note('end');
     await leave();
     console.log('RAN ' + JSON.stringify([from, to]));`;
   const child = spawn(process.execPath, ['--input-type=module', '-e', code], {
@@ -40,10 +44,16 @@ function queued(temp, hold, env = {}) {
 
 test('at most two test runs go at once, and all get their turn', { skip: !runsTs }, async () => {
   const temp = mkdtempSync(join(tmpdir(), 'kg-queue-'));
-  const runs = await Promise.all([1, 2, 3, 4, 5, 6].map(() => queued(temp, 500)));
-  for (const [from] of runs) {
-    const together = runs.filter(([a, b]) => a <= from && from < b).length;
-    assert.ok(together <= 2, `${together} ran together`);
+  // The order of lines in one file, not each run's own clock: on Windows the clocks of two
+  // processes differ by some milliseconds, enough to make a fair hand-over look like overlap.
+  const log = join(temp, 'order.log');
+  await Promise.all([1, 2, 3, 4, 5, 6].map(() => queued(temp, 500, { KG_LOG: log })));
+  const events = readFileSync(log, 'utf8').trim().split('\n');
+  assert.equal(events.length, 12);
+  let together = 0;
+  for (const e of events) {
+    together += e === 'start' ? 1 : -1;
+    assert.ok(together <= 2, `${together} ran together: ${events.join(' ')}`);
   }
   assert.deepEqual(readdirSync(join(temp, 'kgrtes-browser-queue')), []);
 });

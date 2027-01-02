@@ -1,6 +1,6 @@
 {
   "name": "kgrtes",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "description": "Kgrtes: a multi-role sprint (Think → Plan → Build → Review → Test → Ship → Reflect), one background agent per step, with a QA engineer that drives a guarded browser through your app, reports bugs and writes Playwright regression tests.",
   "author": { "name": "Kenneth Guillartes" },
   "license": "MIT",

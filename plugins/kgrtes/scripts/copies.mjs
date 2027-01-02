@@ -161,12 +161,28 @@ export async function portInUse(port) {
   return false;
 }
 
+// Ports the project names for itself (its own test servers, mostly). They may be free now and
+// taken as soon as the tests start. 4321 is the usual port of one framework (Astro).
+function projectPorts(root) {
+  const names = readdirSync(root).filter((name) => name === 'package.json' || /\.config\.[cm]?[jt]s$/.test(name));
+  const ports = new Set([4321]);
+  for (const file of [...names, join('.claude', 'engineering', 'PROFILE.md')]) {
+    try {
+      for (const [port] of readFileSync(join(root, file), 'utf8').matchAll(/(?<!\d)43\d\d(?!\d)/g)) ports.add(Number(port));
+    } catch {
+      // No such file.
+    }
+  }
+  return ports;
+}
+
 async function choosePort(root, wanted) {
   const taken = new Set(listCopies(root).map((id) => readCopy(copyPath(root, id)).port));
   if (wanted !== undefined) {
     if (taken.has(wanted)) fail(`port ${wanted} belongs to another copy`);
     return wanted;
   }
+  for (const port of projectPorts(root)) taken.add(port);
   for (let port = FIRST_PORT; port <= LAST_PORT; port++) {
     if (!taken.has(port) && !(await portInUse(port))) return port;
   }
@@ -411,6 +427,7 @@ const joinPackets = (root, ids) =>
       for (const [path, version] of Object.entries(p.files)) {
         const other = expected[path];
         const where = `${path}: ${p.id}`;
+        if (p.since[path] === version && other === undefined) continue; // the sprint branch has this very version already
         if (path in p.since && p.since[path] !== version) fail(`${where} and the sprint branch both changed it; run refresh ${p.id}, then review it again`);
         if (other === undefined || other.version === version || contains(p.tip, other.tip)) expected[path] = { version, tip: p.tip, id: p.id };
         else if (!contains(other.tip, p.tip)) fail(`${where} and ${other.id} both changed it separately; run refresh ${p.id} --with ${other.id}, then review it again`);

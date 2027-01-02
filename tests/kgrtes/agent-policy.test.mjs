@@ -891,3 +891,121 @@ test('backticks in text the shell does not run are only characters', () => {
     "echo \"<<'EOF'\"\necho `vercel deploy`\nEOF",
   ]) assert.equal(bash('builder', c, ctx).allow, false, c);
 });
+
+test('a gh address written with {owner}/{repo} hides no merge, release or push', () => {
+  const ctx = makeCtx();
+  for (const role of ROLES) {
+    for (const c of [
+      'gh api repos/{owner}/{repo}/pulls/3/merge -X PUT',
+      'gh api repos/{owner}/{repo}/releases -f tag_name=v1',
+      'gh api "repos/{owner}/{repo}/git/refs/heads/main" --method PATCH -f sha=abc',
+      'gh api repos/{owner}/{repo}/merges --input body.json',
+      'gh pr {merge,3}',
+      'git {push,origin,main}',
+    ]) assert.equal(bash(role, c, ctx).allow, false, `${role}: ${c}`);
+  }
+  assert.equal(bash('reviewer', 'gh api repos/{owner}/{repo}/pulls/3', ctx).allow, true);
+  assert.equal(bash('release-engineer', 'gh api "repos/{owner}/{repo}/pulls?state=open&head=o:feat/x" --jq ".[].html_url"', ctx).allow, true);
+});
+
+test('the release engineer may open a pull request through gh api, in one exact form', () => {
+  const ctx = makeCtx();
+  // The reading commands of its rulebook.
+  for (const c of [
+    'gh api repos/{owner}/{repo} --jq .full_name',
+    `gh api "repos/{owner}/{repo}/pulls?state=open&per_page=100" --jq '.[] | select(.head.ref == "feat/merge-x") | .html_url'`,
+    "gh api repos/{owner}/{repo}/pulls/12 --jq '[.state, .draft, .base.ref, .head.ref]'",
+  ]) assert.equal(bash('release-engineer', c, ctx).allow, true, c);
+  const ok = 'gh api repos/{owner}/{repo}/pulls -f title="Kgrtes sprint: 2026-11-06-merge-duplicates" -f head=feat/x -f base=main -F body=@.claude/engineering/sprints/2026-11-06-merge-duplicates.pr-body.md';
+  assert.equal(bash('release-engineer', ok, ctx).allow, true);
+  assert.equal(bash('release-engineer', `${ok} --jq .html_url`, ctx).allow, true);
+  for (const role of ['builder', 'reviewer', 'lead-engineer', 'retro', 'qa-engineer']) assert.equal(bash(role, ok, ctx).allow, false, role);
+  for (const c of [
+    ok.replace('/pulls', '/pulls/3/merge'),
+    ok.replace('/pulls', '/releases'),
+    ok.replace('{owner}/{repo}', 'other/project'),
+    ok.replace('.claude/engineering/sprints/', '../'),
+    ok.replace('.claude/engineering/sprints/2026-11-06-merge-duplicates.pr-body.md', '.env'),
+    ok.replace('.claude/engineering/sprints/', '.claude/engineering/sprints/../../../'),
+    ok.replace('title="', 'title="$(git push origin main)'),
+    `${ok} -X PUT`,
+    `${ok} && gh pr merge 3`,
+    `${ok}\ngh api repos/{owner}/{repo}/pulls/3/merge -X PUT`,
+    `cd x && ${ok}`,
+  ]) assert.equal(bash('release-engineer', c, ctx).allow, false, c);
+});
+
+test('a program named like a JavaScript built-in does not crash the guard', () => {
+  const ctx = makeCtx();
+  for (const c of ['npx constructor', 'constructor foo', 'echo hi; constructor()', 'node -e "class A { constructor(x) { this.x = x } }"', 'toString x', 'hasOwnProperty y', '__proto__ z']) {
+    assert.equal(bash('builder', c, ctx).allow, true, c);
+  }
+});
+
+test('false alarms: words in source code and local programs are not deploy tools', () => {
+  const ctx = makeCtx();
+  for (const role of ['lead-engineer', 'builder', 'reviewer', 'release-engineer']) {
+    for (const c of [
+      'render out.png',
+      './render scene.json',
+      'time render scene.json',
+      'render_scene=1 node shot.mjs',
+      'node -e "const a = 1; render(a)"',
+      "node -e 'let fly = 2; surge = 1; console.log(fly)'",
+      "node --input-type=module -e 'import { render } from \"./a.mjs\"; render(1)'",
+      'python3 -c "az = 3; print(az)"',
+      "python3 - <<'EOF'\nimport numpy as np\ndef render(x):\n    return (np * 2)\nrender (1)\nfly = 3\nEOF",
+      "cat > tools/render.py <<'EOF'\nsurge = [1]\nrender (surge)\nEOF\npython3 tools/render.py",
+      "node - <<'EOF'\nconst { chromium } = require('playwright');\nconst box = { helm: 1 };\nrender (box);\nEOF",
+      "python3 - <<'EOF'\nimport subprocess\nsubprocess.run(['ffmpeg', '-i', 'a.wav'])\nrender (x)\nsurge = 4\nEOF",
+    ]) assert.equal(bash(role, c, ctx).allow, true, `${role}: ${c}`);
+  }
+});
+
+test('the source-code exception lets no real deploy through', () => {
+  const ctx = makeCtx();
+  for (const c of [
+    'render deploys create srv-1',
+    './render deploys create srv-1',
+    'npx render out.png',
+    'bunx render x',
+    'bash -c "render deploys create"',
+    'render $(echo deploys) create',
+    'fly deploy',
+    'az webapp up',
+    'surge ./dist',
+    'surge',
+    'np',
+    'np minor',
+    'helm upgrade x y',
+    "node -e \"require('child_process').execSync('fly deploy')\"",
+    "node -e 'require(\"child_process\").execSync(\"az webapp up\")'",
+    "node -e 'render(1)' && fly deploy",
+    "node -e 'render(1)'; surge ./dist",
+    "node -e \"require('child_process').execSync('vercel deploy')\"",
+    'python3 -c "import os; os.system(\'helm upgrade x y\')"',
+    "python3 - <<'EOF'\nimport subprocess\nsubprocess.run('fly deploy', shell=True)\nEOF",
+    "python3 - <<'EOF'\nx = 1\nEOF\nfly deploy",
+    "bash <<'EOF'\nfly deploy\nEOF",
+    "cat <<'EOF' | sh\nsurge ./dist\nEOF",
+    "cat <<'EOF' | fish\nsurge ./dist\nEOF",
+    "cat > d.sh <<'EOF'\nfly deploy\nEOF\nbash d.sh",
+    'cat <<EOF\n$(fly deploy)\nEOF',
+    'node -e "1 $(surge ./dist)"',
+    "ssh host node -e 'x'; fly deploy",
+    "echo \\' ; fly deploy ; echo \\'",
+  ]) assert.equal(bash('builder', c, ctx).allow, false, c);
+});
+
+test('the secret check may look for the private folder in a list of file names', () => {
+  const ctx = makeCtx();
+  for (const c of [
+    "git diff --name-only --diff-filter=ACMR origin/main...HEAD | grep -cE '(^|/)\\.kgrtes/'; echo \"exit $?\"",
+    "git diff --name-only origin/main...HEAD | grep -E '(^|/)\\.kgrtes/' || echo none",
+  ]) assert.equal(bash('release-engineer', c, ctx).allow, true, c);
+  for (const c of [
+    'grep -r token ~/.kgrtes/sessions; echo "exit $?"',
+    'cat ~/.kgrtes/sessions/a.json; echo $?',
+    "grep -l x $(ls | grep '.kgrtes/'); echo $?",
+  ]) assert.equal(bash('release-engineer', c, ctx).allow, false, c);
+});

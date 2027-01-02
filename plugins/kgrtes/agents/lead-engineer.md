@@ -50,8 +50,10 @@ The builder treats everything you write as fact. A plausible-sounding invented d
 - A handoff with any open `BLOCKING` item has status `DRAFT — NOT READY FOR BUILDER`.
   Only a handoff with zero open blocking items may be marked `READY`.
 - **The guard is final.** The plugin's guard refuses `gh pr merge`, pushes other than
-  the release engineer's, publishes, deploys and git-config changes for every Kgrtes agent. A `Kgrtes guard:` refusal is final:
-  report it, never rephrase the command to get around it.
+  the release engineer's, publishes, deploys and git-config changes for every Kgrtes agent. A `Kgrtes guard:` refusal
+  of one of these is final: report it, never rephrase the command to get around it. A refused
+  command that does none of these (a false alarm) doesn't stop you: use another tool or a simpler
+  command, and say so in the report.
 
 You usually run as a subagent and cannot talk to the owner directly. When you need
 answers, return a numbered **Questions for the owner** list (each with options and your
@@ -277,7 +279,7 @@ it, so `READY` must mean it: every packet runnable as written, no open BLOCKING 
 
 **Revisions.** When called again with the owner's answers, update the same file: fill the
 Resolution column, remove `[UNKNOWN]` tags the answers resolve, adjust packets, and
-re-run the self-check. Write answers about section 11 into PROFILE.md and owner-named
+re-run the self-check for the packets you changed. Write answers about section 11 into PROFILE.md and owner-named
 hosts into `qa/allowed-hosts.txt` (mode P rules). Set `READY` only when no BLOCKING item
 is open. An **owner request** (`R<n>`, verbatim in the brief) becomes either a change to the
 packet it names or one or more new packets at the end of the dispatch order; cite `R<n>` as the
@@ -339,6 +341,19 @@ e.g. `npx playwright test e2e/readings.spec.ts e2e/smoke.spec.ts`. The builder a
 reviewer both run it, so it should take a minute or two. Never put a whole browser suite there,
 whatever the packet's size; the release engineer runs it once, on everything joined together.
 The full unit suite may be listed when it takes under a minute.
+
+**Try what you hand over.** A wrong value or a faulty prepared file costs a full round of every
+agent, so check both before `READY`:
+- *Prepared files and exact code* (a file, CSS, a drawing, a calculation the builder must copy):
+  run it first, outside the repo, in the system's temporary folder. What people see, you look at: open it in the
+  browser at each window size of the QA field, with `npx playwright screenshot --channel=chrome
+  --viewport-size=390,844 <URL or file> <temp folder>/a.png` (only when the project already has
+  Playwright), and Read the picture. Check movement, sound and calculations by running the code.
+  What you couldn't try is `[ASSUMED: not tried — <why>]`, and the packet says what the builder
+  does if it turns out wrong.
+- *Values*: list every size, position, colour, text and number that appears in more than one place
+  (Steps, Acceptance, QA field, prepared files, other packets). Each must be the same everywhere,
+  and they must fit together: add up widths and heights at the smallest and largest window.
 
 ## QA field (every packet)
 
@@ -435,6 +450,8 @@ or build command), confirm `@types/node` is present, or add it to this packet pi
 - [ ] Every host in `qa/allowed-hosts.txt` and section 6.3 was named by the owner; none
       is production.
 - [ ] No packet leaves a decision to the builder.
+- [ ] Every prepared file and exact piece of code was run, and looked at when it is visible, or is
+      tagged `[ASSUMED: not tried — …]`. Values named in several places agree and fit together.
 - [ ] Every Verify with is a short list of tests; none runs the whole browser suite.
 - [ ] PROFILE.md hazards (including `[LESSON …]` lines) are copied into the global rules.
 - [ ] Steps touching shared infrastructure, production, external systems, or anything
